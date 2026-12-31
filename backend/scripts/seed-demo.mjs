@@ -539,15 +539,15 @@ const BROAD_IMAGE_QUERIES = {
   'AUD-005': ['soundbar', 'loudspeaker'],
   'TEC-001': ['mechanical keyboard', 'computer keyboard'],
   'TEC-002': ['wireless keyboard', 'computer keyboard'],
-  'TEC-003': ['keyboard', 'computer keyboard'],
-  'TEC-004': ['ergonomic keyboard', 'computer keyboard'],
+  'TEC-003': ['mechanical keyboard', 'gaming keyboard', 'keyboard'],
+  'TEC-004': ['ergonomic keyboard', 'wireless keyboard', 'computer keyboard'],
   'MOU-001': ['computer mouse', 'wireless mouse'],
   'MOU-002': ['gaming mouse', 'computer mouse'],
   'MOU-003': ['ergonomic mouse', 'computer mouse'],
   'MOU-004': ['wireless mouse', 'computer mouse'],
   'MON-001': ['computer monitor', 'LCD monitor'],
   'MON-002': ['gaming monitor', 'computer monitor'],
-  'MON-003': ['ultrawide monitor', 'computer monitor'],
+  'MON-003': ['ultrawide monitor', 'widescreen monitor', 'computer monitor'],
   'ALM-001': ['SSD', 'solid state drive'],
   'ALM-002': ['external hard drive', 'hard disk drive'],
   'ALM-003': ['microSD', 'memory card'],
@@ -585,7 +585,7 @@ async function searchCommons(query) {
     try {
       const response = await fetch(`https://commons.wikimedia.org/w/api.php?${params.toString()}`, {
         headers: {
-          'User-Agent': 'ERP-NICAOS-Seed/1.0 (https://github.com/dadinirts/erpnicaos; hola@christophermedia.pro)',
+          'User-Agent': 'CACAO-ERP-Seed/1.0 (https://github.com/dadinirts/cacaco-erp; hola@christophermedia.pro)',
           'Api-User-Agent': 'ERP-NICAOS-Seed/1.0 (hola@christophermedia.pro)',
         },
       });
@@ -625,46 +625,66 @@ async function searchCommons(query) {
   return [];
 }
 
+let lastDownloadAt = 0;
+
 async function downloadImage(url) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25_000);
-  try {
-    const response = await fetch(url, {
-      headers: {
-        'User-Agent': 'ERP-NICAOS-Seed/1.0 (https://github.com/dadinirts/erpnicaos; hola@christophermedia.pro)',
-      },
-      signal: controller.signal,
-      redirect: 'follow',
-    });
-    if (!response.ok) return null;
-    const arrayBuffer = await response.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
-    if (buffer.length > 5 * 1024 * 1024) return null;
-    const mime = detectImageMime(buffer);
-    if (!mime) return null;
-    return { buffer, mime };
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const sinceLast = Date.now() - lastDownloadAt;
+    if (sinceLast < 1200) await sleep(1200 - sinceLast);
+    lastDownloadAt = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25_000);
+    try {
+      const response = await fetch(url, {
+        headers: {
+          'User-Agent': 'CACAO-ERP-Seed/1.0 (https://github.com/dadinirts/cacaco-erp; hola@christophermedia.pro)',
+          Referer: 'https://commons.wikimedia.org/',
+        },
+        signal: controller.signal,
+        redirect: 'follow',
+      });
+      if (!response.ok) {
+        if ([403, 429, 500, 502, 503].includes(response.status)) {
+          await sleep(5000 * (attempt + 1));
+          continue;
+        }
+        return null;
+      }
+      const arrayBuffer = await response.arrayBuffer();
+      const buffer = Buffer.from(arrayBuffer);
+      if (buffer.length > 5 * 1024 * 1024) return null;
+      const mime = detectImageMime(buffer);
+      if (!mime) return null;
+      return { buffer, mime };
+    } catch {
+      await sleep(3000 * (attempt + 1));
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  return null;
 }
 
 async function findProductImage(product) {
   const queries = BROAD_IMAGE_QUERIES[product.sku] || [product.imageQuery, product.imageFallback].filter(Boolean);
+  const allCandidates = [];
   for (const query of queries) {
     try {
       const candidates = await searchCommons(query);
-      for (const candidate of candidates) {
-        if (usedImageUrls.has(candidate)) continue;
-        const downloaded = await downloadImage(candidate);
-        if (downloaded) {
-          usedImageUrls.add(candidate);
-          return { ...downloaded, sourceUrl: candidate };
-        }
-      }
+      allCandidates.push(...candidates);
     } catch {
       // try next query
+    }
+  }
+  const ordered = [
+    ...allCandidates.filter((url) => !usedImageUrls.has(url)),
+    ...allCandidates.filter((url) => usedImageUrls.has(url)),
+  ];
+  for (const candidate of ordered) {
+    const downloaded = await downloadImage(candidate);
+    if (downloaded) {
+      usedImageUrls.add(candidate);
+      return { ...downloaded, sourceUrl: candidate };
     }
   }
   return null;
@@ -766,7 +786,7 @@ async function upsertProducts(categories) {
     const needsImage =
       REFRESH_IMAGES ||
       !existing.image ||
-      (uploadEndpointAvailable !== false && !String(existing.image).includes('/public/products/images/'));
+      (uploadEndpointAvailable === true && !String(existing.image).includes('/public/products/images/'));
     const needsSalePriceSync =
       (product.salePrice ?? null) !== (existing.salePrice ?? null) ||
       Number(existing.price) !== Number(product.price);
@@ -783,7 +803,16 @@ async function upsertProducts(categories) {
     if (!existing.stockQuantity && product.stockQuantity) patchPayload.stockQuantity = product.stockQuantity;
 
     if (needsImage) {
-      const found = await findProductImage(product);
+      let found = null;
+      if (
+        existing.image &&
+        /^https?:\/\//i.test(existing.image) &&
+        !String(existing.image).includes('/public/products/images/')
+      ) {
+        const existingDownload = await downloadImage(existing.image);
+        if (existingDownload) found = { ...existingDownload, sourceUrl: existing.image };
+      }
+      if (!found) found = await findProductImage(product);
       if (found) {
         let imageUrl = await uploadImage(found, product.sku);
         if (!imageUrl) imageUrl = found.sourceUrl;

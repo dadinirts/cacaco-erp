@@ -1,15 +1,11 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import { backendDir, require } from './load-source.mjs';
 
-const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-
-const AdminPassword = require(resolve(backendDir, 'src/models/coreModels/AdminPassword.ts'));
-mongoose.models.Admin ||
-  mongoose.model('Admin', new mongoose.Schema({}, { strict: false, collection: 'admins' }));
+const { prisma } = require(resolve(backendDir, 'src/config/prisma.ts'));
 
 const authUser = require(
   resolve(backendDir, 'src/controllers/middlewaresControllers/createAuthMiddleware/authUser.ts')
@@ -20,7 +16,17 @@ const isValidAuthToken = require(
 
 process.env.JWT_SECRET = 'auth-session-test-secret';
 
-const userId = new mongoose.Types.ObjectId().toString();
+const origUpdateMany = prisma.adminPassword.updateMany;
+const origPwdFindFirst = prisma.adminPassword.findFirst;
+const origAdminFindFirst = prisma.admin.findFirst;
+
+afterEach(() => {
+  prisma.adminPassword.updateMany = origUpdateMany;
+  prisma.adminPassword.findFirst = origPwdFindFirst;
+  prisma.admin.findFirst = origAdminFindFirst;
+});
+
+const userId = 'cmy000000000000000000001';
 
 const createResponse = () => ({
   statusCode: null,
@@ -36,7 +42,7 @@ const createResponse = () => ({
 });
 
 const createUser = () => ({
-  _id: userId,
+  id: userId,
   name: 'Owner',
   surname: 'User',
   role: 'owner',
@@ -44,93 +50,76 @@ const createUser = () => ({
   photo: '',
 });
 
-const createPasswordDocument = (sessionVersion) => {
+const createPasswordRecord = (sessionVersion) => {
   const salt = 'login-test-salt';
-  const passwordDocument = {
-    _id: 'password-id',
-    user: userId,
+  const record = {
+    id: 'pwd-1',
+    userId,
     salt,
     password: bcrypt.hashSync(salt + 'current-password'),
     loggedSessions: [],
   };
-
-  if (sessionVersion !== undefined) passwordDocument.sessionVersion = sessionVersion;
-  return passwordDocument;
+  if (sessionVersion !== undefined) record.sessionVersion = sessionVersion;
+  return record;
 };
 
 test('authUser pushes the new session while the verified session version is current', async () => {
-  const passwordDocument = createPasswordDocument(3);
-  let filter;
-  let update;
-  AdminPassword.findOneAndUpdate = (query, body) => {
-    filter = query;
-    update = body;
-    return { exec: async () => ({ ...passwordDocument, ...body }) };
+  const pwd = createPasswordRecord(3);
+  let capturedArgs;
+  prisma.adminPassword.updateMany = async (args) => {
+    capturedArgs = args;
+    return { count: 1 };
   };
 
   const response = createResponse();
   await authUser(
     { body: { password: 'current-password' } },
     response,
-    {
-      user: createUser(),
-      databasePassword: passwordDocument,
-      password: 'current-password',
-      UserPasswordModel: AdminPassword,
-    }
+    { user: createUser(), databasePassword: pwd, password: 'current-password' }
   );
 
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(filter, { user: userId, removed: false, sessionVersion: 3 });
-  assert.deepEqual(update, { $push: { loggedSessions: response.body.result.token } });
-});
-
-test('authUser treats a missing sessionVersion as zero for existing documents', async () => {
-  const passwordDocument = createPasswordDocument();
-  let filter;
-  AdminPassword.findOneAndUpdate = (query) => {
-    filter = query;
-    return { exec: async () => ({ ...passwordDocument }) };
-  };
-
-  const response = createResponse();
-  await authUser(
-    { body: { password: 'current-password' } },
-    response,
-    {
-      user: createUser(),
-      databasePassword: passwordDocument,
-      password: 'current-password',
-      UserPasswordModel: AdminPassword,
-    }
-  );
-
-  assert.equal(response.statusCode, 200);
-  assert.deepEqual(filter, {
-    user: userId,
-    removed: false,
-    $or: [{ sessionVersion: 0 }, { sessionVersion: { $exists: false } }],
+  assert.equal(response.body.success, true);
+  assert.equal(response.body.result._id, userId);
+  assert.equal(response.body.result.id, userId);
+  assert.deepEqual(capturedArgs, {
+    where: { userId, removed: false, sessionVersion: 3 },
+    data: { loggedSessions: { push: response.body.result.token } },
   });
 });
 
-test('authUser refuses a login that loses the race with a password reset', async () => {
-  const passwordDocument = createPasswordDocument(0);
-  let attempted = false;
-  AdminPassword.findOneAndUpdate = () => {
-    attempted = true;
-    return { exec: async () => null };
+test('authUser treats a missing sessionVersion as zero', async () => {
+  const pwd = createPasswordRecord();
+  let capturedArgs;
+  prisma.adminPassword.updateMany = async (args) => {
+    capturedArgs = args;
+    return { count: 1 };
   };
 
   const response = createResponse();
   await authUser(
     { body: { password: 'current-password' } },
     response,
-    {
-      user: createUser(),
-      databasePassword: passwordDocument,
-      password: 'current-password',
-      UserPasswordModel: AdminPassword,
-    }
+    { user: createUser(), databasePassword: pwd, password: 'current-password' }
+  );
+
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(capturedArgs.where, { userId, removed: false, sessionVersion: 0 });
+});
+
+test('authUser refuses a login that loses the race with a password reset', async () => {
+  const pwd = createPasswordRecord(0);
+  let attempted = false;
+  prisma.adminPassword.updateMany = async () => {
+    attempted = true;
+    return { count: 0 };
+  };
+
+  const response = createResponse();
+  await authUser(
+    { body: { password: 'current-password' } },
+    response,
+    { user: createUser(), databasePassword: pwd, password: 'current-password' }
   );
 
   assert.equal(attempted, true);
@@ -139,18 +128,68 @@ test('authUser refuses a login that loses the race with a password reset', async
   assert.equal(response.body.message, 'Invalid credentials.');
 });
 
+test('authUser rejects a wrong password without updating sessions', async () => {
+  const pwd = createPasswordRecord(0);
+  let attempted = false;
+  prisma.adminPassword.updateMany = async () => {
+    attempted = true;
+    return { count: 1 };
+  };
+
+  const response = createResponse();
+  await authUser(
+    { body: { password: 'wrong-password' } },
+    response,
+    { user: createUser(), databasePassword: pwd, password: 'wrong-password' }
+  );
+
+  assert.equal(attempted, false);
+  assert.equal(response.statusCode, 403);
+  assert.equal(response.body.success, false);
+});
+
 const signToken = (payload) => jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: '1h' });
 
-const stubSession = (sessionVersion, token) => {
-  const user = createUser();
-  AdminPassword.findOne = async () => ({ loggedSessions: [token], sessionVersion });
-  mongoose.model('Admin').findOne = async () => user;
-  return user;
-};
+test('isValidAuthToken rejects a request without an Authorization header', async () => {
+  const response = createResponse();
+  let nextCalled = false;
+  await isValidAuthToken(
+    { headers: {} },
+    response,
+    () => {
+      nextCalled = true;
+    },
+    { userModel: 'Admin' }
+  );
+
+  assert.equal(response.statusCode, 401);
+  assert.equal(nextCalled, false);
+});
 
 test('isValidAuthToken rejects a session token issued before a password reset', async () => {
   const token = signToken({ id: userId, sessionVersion: 0 });
-  stubSession(1, token);
+  prisma.admin.findFirst = async () => createUser();
+  prisma.adminPassword.findFirst = async () => ({ loggedSessions: [token], sessionVersion: 1 });
+
+  const response = createResponse();
+  let nextCalled = false;
+  await isValidAuthToken(
+    { headers: { authorization: `Bearer ${token}` } },
+    response,
+    () => {
+      nextCalled = true;
+    },
+    { userModel: 'Admin' }
+  );
+
+  assert.equal(response.statusCode, 401);
+  assert.equal(nextCalled, false);
+});
+
+test('isValidAuthToken rejects a token missing from loggedSessions', async () => {
+  const token = signToken({ id: userId, sessionVersion: 2 });
+  prisma.admin.findFirst = async () => createUser();
+  prisma.adminPassword.findFirst = async () => ({ loggedSessions: [], sessionVersion: 2 });
 
   const response = createResponse();
   let nextCalled = false;
@@ -169,7 +208,8 @@ test('isValidAuthToken rejects a session token issued before a password reset', 
 
 test('isValidAuthToken accepts a session token for the current password version', async () => {
   const token = signToken({ id: userId, sessionVersion: 2 });
-  const user = stubSession(2, token);
+  prisma.admin.findFirst = async () => createUser();
+  prisma.adminPassword.findFirst = async () => ({ loggedSessions: [token], sessionVersion: 2 });
 
   const request = { headers: { authorization: `Bearer ${token}` } };
   const response = createResponse();
@@ -184,5 +224,6 @@ test('isValidAuthToken accepts a session token for the current password version'
   );
 
   assert.equal(nextCalled, true);
-  assert.equal(request.admin, user);
+  assert.equal(request.admin.id, userId);
+  assert.equal(request.admin._id, userId);
 });

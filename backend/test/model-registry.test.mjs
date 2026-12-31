@@ -1,21 +1,14 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import test from 'node:test';
-import { globSync } from 'glob';
 import { backendDir, require } from './load-source.mjs';
 
-test('all Mongoose models register with their original names', () => {
-  const mongoose = require('mongoose');
-  const modelFiles = globSync('src/models/{appModels,coreModels}/*.{js,ts}', {
-    cwd: backendDir,
-    absolute: true,
-  });
-  assert.equal(modelFiles.length, 20);
-  for (const file of modelFiles) require(file);
+test('all 20 Prisma models are registered with delegates, allowedFields, and searchableFields', () => {
+  const { modelsFiles } = require(resolve(backendDir, 'src/models/utils/index.ts'));
+  const { modelRegistry } = require(resolve(backendDir, 'src/models/prismaRegistry.ts'));
 
-  // 'Upload ' (with a trailing space) is a legacy name that API contracts rely on.
-
-  assert.deepEqual(mongoose.modelNames().sort(), [
+  assert.equal(modelsFiles.length, 20);
+  assert.deepEqual([...modelsFiles].sort(), [
     'Admin',
     'AdminPassword',
     'Client',
@@ -35,6 +28,15 @@ test('all Mongoose models register with their original names', () => {
     'SalesOrder',
     'Setting',
     'Taxes',
-    'Upload ',
+    'Upload',
   ]);
+
+  for (const name of modelsFiles) {
+    const config = modelRegistry[name];
+    assert.ok(config, `Missing Prisma registry entry for ${name}`);
+    assert.equal(config.modelName, name);
+    assert.ok(config.delegate, `Missing Prisma delegate for ${name}`);
+    assert.ok(config.allowedFields instanceof Set, `allowedFields must be a Set for ${name}`);
+    assert.ok(Array.isArray(config.searchableFields), `searchableFields must be an Array for ${name}`);
+  }
 });

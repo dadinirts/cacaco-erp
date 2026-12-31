@@ -1,13 +1,13 @@
 # Guía de Despliegue en VPS con Easypanel
 
-Esta guía explica paso a paso cómo desplegar el sistema **IDURAR ERP/CRM (PostgreSQL + Prisma)** en **Easypanel** usando la arquitectura recomendada de **2 servicios (Backend + Frontend) + servicio nativo de PostgreSQL**.
+Esta guía explica paso a paso cómo desplegar el sistema **CACAO ERP (PostgreSQL + Prisma)** en **Easypanel** usando la arquitectura recomendada de **2 servicios (Backend + Frontend) + servicio nativo de PostgreSQL**.
 
 ---
 
 ## 1. Crear servicio PostgreSQL en Easypanel
 
 1. En tu proyecto de Easypanel, haz clic en **+ Service → Postgres**.
-2. Nombre recomendado: `postgres` (o `idurar-db`).
+2. Nombre recomendado: `postgres` (o `cacao-db`).
 3. Crea la base de datos `idurar` (o usa la predeterminada) y copia la **URL de conexión interna** que te muestra Easypanel. Ejemplo:
    ```text
    postgresql://postgres:TU_CLAVE_SEGURA@postgres:5432/idurar?schema=public
@@ -34,13 +34,15 @@ Esta guía explica paso a paso cómo desplegar el sistema **IDURAR ERP/CRM (Post
    JWT_SECRET=REEMPLAZA_POR_UN_SECRETO_ALEATORIO_DE_32+_CARACTERES
    CORS_ORIGIN=https://erp.tudominio.com
    UPLOAD_DIR=/app/uploads
+   # Obligatorio en producción para URLs absolutas de imágenes de producto
+   PUBLIC_FILE_BASE_URL=https://api.tudominio.com
 
    # Credenciales iniciales para seed / setup
    ADMIN_NAME=Admin
    ADMIN_SURNAME=Principal
    ADMIN_EMAIL=admin@tudominio.com
    ADMIN_PASSWORD=REEMPLAZA_POR_CLAVE_SEGURA
-   COMPANY_NAME=ERPNICAOS
+   COMPANY_NAME=CACAO ERP
    DEFAULT_CURRENCY=USD
 
    # Opcionales

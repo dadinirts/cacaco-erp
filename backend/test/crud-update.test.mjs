@@ -20,85 +20,77 @@ const createResponse = () => ({
   },
 });
 
-const createModel = (paths) => {
-  const calls = [];
+const createModelConfig = ({ existing = { id: 'record-1', name: 'Old' } } = {}) => {
+  const calls = { findFirst: [], update: [] };
   return {
     calls,
-    schema: { paths: Object.fromEntries(paths.map((path) => [path, {}])) },
-    findOneAndUpdate(...args) {
-      calls.push(args);
-      return { exec: async () => ({ name: 'Updated' }) };
+    modelName: 'Client',
+    relationMap: { createdBy: 'createdById' },
+    allowedFields: new Set(['name', 'email', 'removed', 'createdById']),
+    defaultInclude: { createdBy: true },
+    delegate: {
+      async findFirst(args) {
+        calls.findFirst.push(args);
+        return existing;
+      },
+      async update(args) {
+        calls.update.push(args);
+        return { id: args.where.id, ...args.data };
+      },
     },
   };
 };
 
-test('generic update rejects MongoDB operators, including nested operators', async () => {
-  for (const body of [
-    { $set: { name: 'Injected' } },
-    { profile: { $unset: { name: 1 } } },
-    { 'profile.name': 'Injected' },
-    { profile: { 'profile.name': 'Injected' } },
-  ]) {
-    const Model = createModel(['name', 'profile.name']);
-    const response = createResponse();
-
-    await update(Model, { body, params: { id: 'record-id' } }, response);
-
-    assert.equal(response.statusCode, 400);
-    assert.equal(Model.calls.length, 0);
-  }
-});
-
-test('generic update sets only allowlisted, non-protected schema fields', async () => {
-  const Model = createModel([
-    'name',
-    'removed',
-    'createdBy',
-    'created',
-    'updated',
-    'profile.name',
-    '_id',
-  ]);
-  const body = {
-    name: 'Updated',
-    removed: true,
-    createdBy: 'other-owner',
-    created: '2025-01-01',
-    updated: '2025-01-02',
-    _id: 'other-id',
-    profile: { name: 'Nested update' },
-    unknownField: 'ignored',
-  };
+test('generic update returns 404 when the record does not exist or is soft-deleted', async () => {
+  const config = createModelConfig({ existing: null });
   const response = createResponse();
 
-  await update(Model, { body, params: { id: 'record-id' } }, response);
+  await update(config, { body: { name: 'Updated' }, params: { id: 'missing-id' } }, response);
+
+  assert.equal(response.statusCode, 404);
+  assert.equal(response.body.success, false);
+  assert.equal(config.calls.update.length, 0);
+  assert.deepEqual(config.calls.findFirst[0], {
+    where: { id: 'missing-id', removed: false },
+  });
+});
+
+test('generic update allowlists fields, maps relations, drops operators, and protects removed', async () => {
+  const config = createModelConfig();
+  const response = createResponse();
+
+  await update(
+    config,
+    {
+      params: { id: 'record-1' },
+      body: {
+        id: 'other-id',
+        _id: 'other-mongo-id',
+        __v: 5,
+        name: 'Updated Name',
+        email: 'updated@example.com',
+        removed: true,
+        createdBy: { _id: 'admin-42' },
+        $set: { name: 'Injected' },
+        unknownField: 'should-be-dropped',
+      },
+    },
+    response
+  );
 
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(Model.calls[0][0], { _id: 'record-id', removed: false });
-  const updateOp = Model.calls[0][1];
-  assert.deepEqual(updateOp.$set.name, 'Updated');
-  assert.deepEqual(updateOp.$set.profile, { name: 'Nested update' });
-  assert.ok(updateOp.$set.updated instanceof Date, 'updated timestamp should be set');
-  assert.deepEqual(updateOp.$set.removed, undefined);
-  assert.deepEqual(updateOp.$set.createdBy, undefined);
-  assert.deepEqual(body, {
-    name: 'Updated',
-    removed: true,
-    createdBy: 'other-owner',
-    created: '2025-01-01',
-    updated: '2025-01-02',
-    _id: 'other-id',
-    profile: { name: 'Nested update' },
-    unknownField: 'ignored',
-  });
-  assert.deepEqual(body, {
-    name: 'Updated',
-    removed: true,
-    createdBy: 'other-owner',
-    created: '2025-01-01',
-    updated: '2025-01-02',
-    _id: 'other-id',
-    profile: { name: 'Nested update' },
-    unknownField: 'ignored',
+  assert.equal(response.body.success, true);
+  assert.equal(response.body.result.id, 'record-1');
+  assert.equal(response.body.result._id, 'record-1');
+  assert.equal(config.calls.update.length, 1);
+  assert.deepEqual(config.calls.update[0], {
+    where: { id: 'record-1' },
+    data: {
+      name: 'Updated Name',
+      email: 'updated@example.com',
+      removed: false,
+      createdById: 'admin-42',
+    },
+    include: { createdBy: true },
   });
 });
